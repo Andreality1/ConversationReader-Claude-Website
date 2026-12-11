@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversation viewer</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e2dd;
+  --user: #eef3ff; --user-line: #c9d6f5; --code: #f1f1ee; --accent: #3b5bdb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615; --panel: #1f1f1d; --text: #e8e8e4; --muted: #9a9a93; --line: #33332f;
+    --user: #1f2636; --user-line: #34456e; --code: #11110f; --accent: #8aa2ff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 20px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+.meta { color: var(--muted); font-size: 13px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 10px; }
+.controls input[type=search] { flex: 1 1 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.controls label { font-size: 13px; color: var(--muted); display: flex; gap: 5px; align-items: center; cursor: pointer; }
+.count { font-size: 13px; color: var(--muted); }
+button, .filebtn { font: inherit; font-size: 13px; padding: 6px 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.filebtn input { display: none; }
+main { max-width: 900px; margin: 0 auto; padding: 20px; }
+.empty { border: 2px dashed var(--line); border-radius: 12px; padding: 48px 24px; text-align: center; color: var(--muted); }
+.sess { font-size: 16px; margin: 24px 0 10px; }
+.turn { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 14px; background: var(--panel); overflow: hidden; }
+.turn.user { background: var(--user); border-color: var(--user-line); }
+.turn.tool { border-style: dashed; }
+.turn-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); padding: 8px 14px 0; }
+.who { font-weight: 600; color: var(--accent); margin-right: 6px; }
+.turn.user .who { color: var(--text); }
+.turn-body { padding: 4px 14px 12px; overflow-wrap: anywhere; }
+.turn-body p { margin: .5em 0; }
+.turn-body h3, .turn-body h4, .turn-body h5 { margin: .8em 0 .3em; }
+.turn-body ul, .turn-body ol { margin: .4em 0; padding-left: 1.5em; }
+details { margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+summary { cursor: pointer; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+details > .inner { padding: 0 10px 10px; }
+pre { background: var(--code); padding: 10px; border-radius: 6px; overflow: auto; max-height: 420px; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 Consolas, "Courier New", monospace; }
+code { font-family: Consolas, "Courier New", monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: .92em; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 8px 0; font-size: 14px; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.sub { font-size: 11px; background: var(--line); padding: 1px 6px; border-radius: 4px; color: var(--muted); }
+.other { font-size: 12px; color: var(--muted); }
+.no-tools [data-kind="tool"], .no-results [data-kind="result"], .no-thinking [data-kind="thinking"] { display: none !important; }
+.no-results .turn.tool { display: none; }
+.turn.filtered-out { display: none; }
+@media print {
+  header { position: static; }
+  .controls { display: none; }
+  details { border: none; }
+  details:not([open]) > .inner { display: block; }
+  summary { display: none; }
+  body { background: #fff; color: #000; }
+  .turn { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Conversation viewer</h1>
+  <div class="meta" id="meta">Open a transcript .jsonl file, or drop it on this page. The file is read in this browser only; the page makes no network requests.</div>
+  <div class="controls">
+    <label class="filebtn">Open transcript file(s)<input type="file" id="file" accept=".jsonl,.json,.txt" multiple></label>
+    <input type="search" id="search" placeholder="Search this conversation" disabled>
+    <span class="count" id="count"></span>
+    <label><input type="checkbox" id="showTools" checked> Tool calls</label>
+    <label><input type="checkbox" id="showResults" checked> Tool results</label>
+    <label><input type="checkbox" id="showThinking"> Thinking</label>
+    <button id="expand" disabled>Expand / collapse all</button>
+  </div>
+</header>
+<main id="out"><div class="empty">No file loaded yet.<br>Use “Open transcript file(s)” or drag the .jsonl file onto this page.</div></main>
+
+<script>
+const $ = id => document.getElementById(id);
+const out = $('out');
+const search = $('search');
+const count = $('count');
+const expandBtn = $('expand');
+let sessions = [];
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Inline markdown: code spans, bold, italic. Escapes first, so no raw HTML gets through.
+function inline(s) {
+  return esc(s).split(/(`[^`]+`)/g).map((p, i) => {
+    if (i % 2 === 1) return '<code>' + p.slice(1, -1) + '</code>';
+    return p.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+  }).join('');
+}
+
+const RE_FENCE = /^```/;
+const RE_ROW = /^\s*\|.*\|\s*$/;
+const RE_SEP = /^\s*\|?\s*:?-{2,}/;
+const RE_SPECIAL = /^(```|#{1,4}\s|\s*[-*]\s+|\s*\d+\.\s+|\s*\|)/;
+
+function splitRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+}
+
+// Block markdown: headings, fenced code, tables, lists, paragraphs.
+function md(src) {
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  let html = '';
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (RE_FENCE.test(line)) {
+      const code = [];
+      i++;
+      while (i < lines.length && !RE_FENCE.test(lines[i])) { code.push(lines[i]); i++; }
+      i++;
+      html += '<pre><code>' + esc(code.join('\n')) + '</code></pre>';
+      continue;
+    }
+    if (RE_ROW.test(line) && i + 1 < lines.length && RE_SEP.test(lines[i + 1])) {
+      const head = splitRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && RE_ROW.test(lines[i])) { rows.push(splitRow(lines[i])); i++; }
+      html += '<table><thead><tr>' + head.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+      continue;
+    }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (h) {
+      const n = Math.min(h[1].length + 2, 5);
+      html += '<h' + n + '>' + inline(h[2]) + '</h' + n + '>';
+      i++;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      html += '<ul>';
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        html += '<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>';
+        i++;
+      }
+      html += '</ul>';
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      html += '<ol>';
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        html += '<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>';
+        i++;
+      }
+      html += '</ol>';
+      continue;
+    }
+    if (line.trim() === '') { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() !== '' && !RE_SPECIAL.test(lines[i])) { para.push(lines[i]); i++; }
+    if (!para.length) { para.push(lines[i]); i++; }
+    html += '<p>' + para.map(inline).join('<br>') + '</p>';
+  }
+  return html;
+}
+
+// Reads one .jsonl transcript. Each line is one record; only user and assistant
+// records become turns. Consecutive assistant records (one per content block) merge
+// into a single Claude turn, and tool results attach to the Claude turn that called them.
+function parseTranscript(text, name) {
+  const turns = [];
+  let title = '';
+  let bad = 0;
+  let cur = null;
+  for (const line of text.split('\n')) {
+    const s = line.trim();
+    if (!s) continue;
+    let r;
+    try { r = JSON.parse(s); } catch (e) { bad++; continue; }
+    if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
+    if (r.type !== 'user' && r.type !== 'assistant') continue;
+    const c = r.message ? r.message.content : null;
+    const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : (Array.isArray(c) ? c : []);
+    const sidechain = !!r.isSidechain;
+    if (r.type === 'assistant') {
+      if (!cur || cur.role !== 'assistant') {
+        cur = { role: 'assistant', time: r.timestamp, sidechain, blocks: [] };
+        turns.push(cur);
+      }
+      cur.blocks.push(...blocks);
+    } else {
+      const onlyResults = blocks.length > 0 && blocks.every(b => b && b.type === 'tool_result');
+      if (onlyResults) {
+        if (cur && (cur.role === 'assistant' || cur.role === 'tool')) {
+          cur.blocks.push(...blocks);
+        } else {
+          cur = { role: 'tool', time: r.timestamp, sidechain, blocks: blocks.slice() };
+          turns.push(cur);
+        }
+      } else {
+        cur = null;
+        turns.push({ role: 'user', time: r.timestamp, sidechain, blocks });
+      }
+    }
+  }
+  return { name, title, turns, bad };
+}
+
+function resultText(c) {
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c)) {
+    return c.map(x => (x && x.type === 'text') ? x.text : '[' + ((x && x.type) || 'content') + ']').join('\n');
+  }
+  return c == null ? '' : JSON.stringify(c, null, 2);
+}
+
+function renderBlock(b) {
+  if (!b || typeof b !== 'object') return '';
+  if (b.type === 'text') return md(b.text || '');
+  if (b.type === 'thinking') {
+    const t = b.thinking || '';
+    return t.trim() ? '<details data-kind="thinking"><summary>Thinking</summary><div class="inner"><pre>' + esc(t) + '</pre></div></details>' : '';
+  }
+  if (b.type === 'tool_use') {
+    const input = b.input == null ? {} : b.input;
+    return '<details data-kind="tool"><summary>Tool call: <code>' + esc(b.name || '?') + '</code></summary><div class="inner"><pre>' +
+      esc(JSON.stringify(input, null, 2)) + '</pre></div></details>';
+  }
+  if (b.type === 'tool_result') {
+    const body = resultText(b.content);
+    const first = (body.split('\n').find(l => l.trim()) || '(empty)').slice(0, 140);
+    return '<details data-kind="result"><summary>Result' + (b.is_error ? ' (error)' : '') + ': ' + esc(first) +
+      '</summary><div class="inner"><pre>' + esc(body) + '</pre></div></details>';
+  }
+  return '<div class="other">[' + esc(b.type || 'block') + ']</div>';
+}
+
+function renderTurn(t) {
+  const who = t.role === 'user' ? 'You' : (t.role === 'assistant' ? 'Claude' : 'Tool output');
+  const when = t.time ? new Date(t.time).toLocaleString() : '';
+  return '<section class="turn ' + t.role + '"><div class="turn-head"><span><span class="who">' + who + '</span>' +
+    (t.sidechain ? '<span class="sub">subagent</span>' : '') + '</span><span>' + esc(when) + '</span></div>' +
+    '<div class="turn-body">' + t.blocks.map(renderBlock).join('') + '</div></section>';
+}
+
+function render() {
+  const total = sessions.reduce((n, s) => n + s.turns.length, 0);
+  const bad = sessions.reduce((n, s) => n + s.bad, 0);
+  $('title').textContent = (sessions.length === 1 && sessions[0].title) ? sessions[0].title : 'Conversation viewer';
+  $('meta').textContent = sessions.map(s => s.name + ': ' + s.turns.length + ' turns').join(' · ') +
+    ' · ' + total + ' turns total' + (bad ? ' · ' + bad + ' unreadable lines skipped' : '');
+  let html = '';
+  for (const s of sessions) {
+    if (sessions.length > 1) {
+      html += '<h2 class="sess">' + esc(s.title || s.name) + ' <span class="sub">' + esc(s.name) + '</span></h2>';
+    }
+    html += s.turns.map(renderTurn).join('');
+  }
+  out.innerHTML = html || '<div class="empty">No user or Claude messages found in that file.</div>';
+  search.disabled = false;
+  expandBtn.disabled = false;
+  applyToggles();
+  applyFilter();
+}
+
+async function loadFiles(list) {
+  const files = Array.from(list || []);
+  if (!files.length) return;
+  out.innerHTML = '<div class="empty">Reading ' + files.length + ' file(s)…</div>';
+  const result = [];
+  for (const f of files) result.push(parseTranscript(await f.text(), f.name));
+  sessions = result;
+  render();
+}
+
+function applyToggles() {
+  out.classList.toggle('no-tools', !$('showTools').checked);
+  out.classList.toggle('no-results', !$('showResults').checked);
+  out.classList.toggle('no-thinking', !$('showThinking').checked);
+}
+
+function applyFilter() {
+  const q = search.value.trim().toLowerCase();
+  const turns = out.querySelectorAll('.turn');
+  let shown = 0;
+  turns.forEach(t => {
+    const hit = !q || t.textContent.toLowerCase().includes(q);
+    t.classList.toggle('filtered-out', !hit);
+    if (hit) shown++;
+  });
+  count.textContent = q ? (shown + ' of ' + turns.length + ' turns match') : (turns.length ? turns.length + ' turns' : '');
+}
+
+$('file').addEventListener('change', e => loadFiles(e.target.files));
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); loadFiles(e.dataTransfer.files); });
+['showTools', 'showResults', 'showThinking'].forEach(id => $(id).addEventListener('change', applyToggles));
+search.addEventListener('input', applyFilter);
+expandBtn.addEventListener('click', () => {
+  const ds = out.querySelectorAll('details');
+  const open = Array.from(ds).some(d => !d.open);
+  ds.forEach(d => { d.open = open; });
+});
+</script>
+</body>
+</html>
